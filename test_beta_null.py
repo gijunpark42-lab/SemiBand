@@ -53,8 +53,9 @@ class Vasicek(unittest.TestCase):
     def test_macro_reads_the_shared_beta(self):
         c = prices()
         betas = lt.rolling_beta(c, estimator="vasicek250")
-        with patch.object(config, "BETA_ESTIMATOR", "vasicek250"), patch.object(macro, "regime", return_value=(0.5, "test")):
-            out = macro.run({"S0": "a", "S4": "b"}, {"closes": c, "asof": c.index[-1].date(), "asof_ts": c.index[-1], "betas": betas})
+        closes = c.assign(**{x: 1.0 for x in macro.EXTRA})   # macro's own columns: without them it downloads prices and writes
+        with patch.object(config, "BETA_ESTIMATOR", "vasicek250"), patch.object(macro, "regime", return_value=(0.5, "test")):   # state/closes_<today>.pkl
+            out = macro.run({"S0": "a", "S4": "b"}, {"closes": closes, "asof": c.index[-1].date(), "asof_ts": c.index[-1], "betas": betas})
         by = {s.ticker: s for s in out}
         self.assertIn("shrunk 250-day", by["S0"].reason)
         self.assertGreater(by["S4"].direction, by["S0"].direction)        # risk-on: the higher beta gets the higher vote

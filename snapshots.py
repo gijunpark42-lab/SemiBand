@@ -10,8 +10,9 @@ simulated day instead of as it is now.
     snapshots.dir_for(asof)        # latest snapshot directory dated <= asof, or None
 
 Layout mirrors earnings-ai so config.EARNINGS_AI_DIR can simply point at a snapshot:
-state/graph_snapshots/<YYYY-MM-DD>/graph/{merged_graph, exposure, evidence, capex_backlog, timelines.bundle}.json,
-<date>/company_metrics.json, <date>/company_metadata.json, <date>/manifest.json (hashes).
+state/graph_snapshots/<YYYY-MM-DD>/graph/{merged_graph, exposure, evidence, capex_backlog, timelines.bundle, company_metrics,
+memory_prices, gpu_prices, hyperscaler_cash}.json, <date>/quant/signal_full_capacity.csv, <date>/company_metrics.json,
+<date>/company_metadata.json, <date>/manifest.json (hashes).
 """
 import hashlib
 import json
@@ -25,7 +26,12 @@ log = logging.getLogger("snapshots")
 ROOT = config.STATE_DIR / "graph_snapshots"
 FILES = [("graph", "merged_graph.json"), ("graph", "exposure.json"), ("graph", "evidence.json"),
          ("graph", "capex_backlog.json"), ("graph", "timelines.bundle.json"),
-         ("", "company_metrics.json"), ("", "company_metadata.json")]
+         ("", "company_metrics.json"), ("", "company_metadata.json"),
+         # 2026-11-18: inputs the agents read that had no dated copy, so a replay pinned to a snapshot could not see them: the
+         # full-capacity flags (supply_chain), the map's own metrics file (the root one stopped in August), the memory spot and
+         # GPU rental series (llm_nodus) and the hyperscaler cash table
+         ("quant", "signal_full_capacity.csv"), ("graph", "company_metrics.json"), ("graph", "memory_prices.json"),
+         ("graph", "gpu_prices.json"), ("graph", "hyperscaler_cash.json")]
 
 
 def _hashes():
@@ -33,7 +39,7 @@ def _hashes():
     for sub, name in FILES:
         p = config.EARNINGS_AI_DIR / sub / name if sub else config.EARNINGS_AI_DIR / name
         if p.exists():
-            out[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+            out[f"{sub}/{name}" if name in out else name] = hashlib.sha256(p.read_bytes()).hexdigest()   # the same name in two folders
     return out
 
 

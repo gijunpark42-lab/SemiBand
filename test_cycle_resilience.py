@@ -143,7 +143,8 @@ class ClaudeStage(unittest.TestCase):
                 patch.object(config, "LLM_STAGE_DEADLINE_CLOSE", "00:01" if deadline_passed else None), \
                 patch.object(cycle, "_run_agent", run_agent), patch.object(cycle.ledger, "carried_signals", carried), \
                 patch.object(cycle.learner, "predict", return_value=({"AAA": 0.1, "BBB": -0.1}, {})), \
-                patch.object(cycle.llm, "ensure_server", return_value=True):
+                patch.object(cycle.llm, "ensure_server", return_value=True), \
+                patch.object(cycle.llm, "quota", return_value=None):              # never this PC's own usage log
             signals = cycle.run_agents({"AAA": "A", "BBB": "B"}, {"today": "2026-09-22"}, {}, {}, use_llm=True)
         self.assertIsNone(llm.DEADLINE)                                           # the moderator must not be refused
         return ran, carried_for, signals

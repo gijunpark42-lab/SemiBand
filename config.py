@@ -55,6 +55,12 @@ LLM_TIMEOUT = 480                 # seconds a Claude call may take end to end (q
                                   # effort 14 calls of 300-420 s were abandoned at the old 300 s while the server finished them
 LLM_STAGE_DEADLINE = "09:05"     # ET clock time after which the cycle submits no new Claude call (the signals gathered so far are used),
                                   # so a slow server or API cannot push the Claude stage past the 09:30 ET open; None = no deadline
+USAGE_LOG = Path(os.getenv("CLAUDE_USAGE_LOG", "C:/Users/calif/claude-widget/usage_log.jsonl"))   # 2026-11-18: the desktop usage
+                                  # widget's log (week / five-hour percent and reset times, a row every five minutes, no Claude call).
+                                  # The cycle reads its last row before the Claude stage (agents/llm.quota, cycle.quota_gate)
+LLM_STAGE_MIN_MINUTES = 45        # a spent subscription limit that resets at least this long before the stage deadline is waited
+                                  # for (the weekly limit resets Tuesday 11:00 PT, an hour into the 10:00 PT cycle: 11-03 lost its
+                                  # whole Claude stage to that hour); a later reset stops the stage before its first call
 LLM_MAX_TICKERS = None            # None = every universe name gets the 3 Claude agents (user 2026-09-13: all 150). Before: 100 = top names by
                                   # preliminary |conviction| plus holdings. 2026-09-11: Opus HIGH measured 16 s and ~1k output
                                   # tokens per call, so 100 names x 3 agents = ~40 min with 2 workers, well inside the 03:30 -> 06:30 PT window
@@ -155,9 +161,9 @@ GRAPH_TRANSCRIPTS_ONLY = True     # the graph agents' point-in-time map skips SE
                                   # t +1.5, Sharpe 2.20 vs 2.11, max DD +0.8 pts, 5/6 blocks not worse). Live from the 09-18 cycle
 TECHNICAL_RESIDUAL = False        # round 40 candidate (2026-09-17, Blitz-Huij-Martens residual momentum): technical's rel20/rel60 subtract
                                   # beta x SOXX instead of SOXX (trailing 60-day pair beta, clipped to 0..3); False = plain relative return
-RESEARCH_TRIALS = 397             # audit 2026-09-17: floor for the deflated Sharpe's trial count: 221 sweep variants + ~70 hand-run;
+RESEARCH_TRIALS = 398            # audit 2026-09-17: floor for the deflated Sharpe's trial count: 221 sweep variants + ~70 hand-run;
                                   # 350 after rounds 44-45 (2026-09-17), 355 after 46, 366 after 47, 370 after 48, 378 after 49, 381 after 50,
-                                  # 384 after 51 (2026-09-18), 386 after 52 (2026-09-23), 388 after 53, 391 after 54 (2026-09-25), 393 after 55 (2026-10-01), 396 after 56 (2026-10-02), 397 after 57 (2026-10-04)
+                                  # 384 after 51 (2026-09-18), 386 after 52 (2026-09-23), 388 after 53, 391 after 54 (2026-09-25), 393 after 55 (2026-10-01), 396 after 56 (2026-10-02), 397 after 57 (2026-10-04), 398 after 58 (run 2026-10-06, read 2026-11-18)
                                   # replays before round 39 + the trials of rounds 39-43. Raise it with every round's trial count
 MOMENTUM_TREND_GATE = False       # round 45 candidate: customer_momentum stays silent while SOXX is below its 50-day average (momentum
                                   # crashes come in rebounds after bear markets, Daniel & Moskowitz 2016)

@@ -75,8 +75,11 @@ def positions():
 
 def tradable(symbols):
     """Subset of symbols that Alpaca lists as active, tradable, fractionable US equities."""
-    assets = _client.get_all_assets(GetAssetsRequest(status=AssetStatus.ACTIVE, asset_class=AssetClass.US_EQUITY))
-    ok = {a.symbol for a in assets if a.tradable and a.fractionable}
+    # The raw rows, not get_all_assets: the SDK checks every asset's exchange against a fixed enum and one unknown value
+    # fails the whole list. From 2026-10-20 Alpaca's list carries "TXSE" (23 assets on 11-18), universe.refresh raised on
+    # every cycle and the universe sat on its 10-19 cache for a month (found 2026-11-18)
+    rows = _client.get("/assets", GetAssetsRequest(status=AssetStatus.ACTIVE, asset_class=AssetClass.US_EQUITY).to_request_fields())
+    ok = {a["symbol"] for a in rows if a.get("tradable") and a.get("fractionable")}
     return [s for s in symbols if s in ok]
 
 

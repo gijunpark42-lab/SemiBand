@@ -44,14 +44,17 @@ def _load():
 
 @functools.lru_cache(maxsize=1)
 def curated_metrics() -> dict:
-    """earnings-ai's hand-curated screener baseline (company_metrics.json): per company,
-    latest revenue growth, guidance, backlog, supply status, next catalyst, as-of date.
-    Read-only; the file is the user's, never written here."""
-    path = config.EARNINGS_AI_DIR / "company_metrics.json"
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {k: v for k, v in data.items() if k != "_schema" and isinstance(v, dict)}
+    """earnings-ai's screener metrics: per company, latest revenue growth, guidance, backlog, supply status, next catalyst,
+    as-of date. graph/company_metrics.json is the file every enrich run keeps current (all companies); the root
+    company_metrics.json is the hand-curated baseline that stopped in August 2026 (170 companies, as of 04-15 .. 08-26) and
+    only fills a company the graph file lacks. Until 2026-11-18 only the root file was read, so llm_guidance showed 98 of the
+    270 names a "latest call" two or three quarters old and the other 172 none. Read-only; the files are the user's."""
+    out = {}
+    for path in (config.EARNINGS_AI_DIR / "company_metrics.json", config.EARNINGS_AI_DIR / "graph" / "company_metrics.json"):
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            out.update({k: v for k, v in data.items() if k != "_schema" and isinstance(v, dict)})
+    return out
 
 
 _POSITIVE = ("sold out", "sold-out", "exceeds supply", "exceed supply", "allocation", "constrain",

@@ -123,6 +123,32 @@ def _run_agent(name, universe, ctx):
     return out
 
 
+def quota_gate(deadline):
+    """Before the stage's first Claude call: is a limit of the subscription already spent, by the usage widget's last row
+    (agents/llm.quota: a local file, no Claude call)? None = go ahead, also when there is no fresh reading (the breaker in
+    llm.ask_json then stops a dead stage after its first failures). A spent limit that resets at least
+    config.LLM_STAGE_MIN_MINUTES before `deadline` (aware datetime or None) is waited for: the weekly limit resets Tuesday
+    11:00 PT, an hour into the 10:00 PT cycle. Any other spent limit returns the reason, and the stage makes no call."""
+    q = llm.quota() or {}
+    spent = [(q[k + "_resets"], label, q[k]) for k, label in (("week", "weekly"), ("five_hour", "five-hour")) if (q.get(k) or 0) >= 100]
+    if not spent:
+        return None
+    resets, label, used = max(spent, key=lambda s: s[0] or datetime.max)
+    if resets is None:
+        return f"the subscription's {label} limit is spent ({used:.0f}%)"
+    if resets <= datetime.now():        # the reading is from before the reset
+        return None
+    reason = f"the subscription's {label} limit is spent ({used:.0f}%) until {resets:%a %H:%M} local time"
+    wait = (resets - datetime.now()).total_seconds() + 120
+    left = (pd.Timestamp(deadline) - pd.Timestamp.now(tz="UTC")).total_seconds() if deadline is not None else 0
+    if left - wait < config.LLM_STAGE_MIN_MINUTES * 60:
+        log.warning("Claude stage: %s, too late for this stage — no Claude call this cycle", reason)
+        return reason
+    log.warning("Claude stage: %s — waiting %.0f min for the reset", reason, wait / 60)
+    time.sleep(wait)
+    return None
+
+
 def run_agents(universe, ctx, model, held, use_llm):
     """Free agents see the whole universe; LLM agents (one claude -p call per
     ticker each) only the names the free agents rank highest plus what we hold,
@@ -147,10 +173,16 @@ def run_agents(universe, ctx, model, held, use_llm):
     llm.timing_summary()                # start the stage's timings clean
     llm.STAGE_SKIPPED = 0
     llm.ensure_server()                 # 2026-09-22: warm and answering before the first call (a dead server lost 176 calls)
+    # 2026-11-18: a stage whose calls cannot succeed (the login expired, a limit is spent: 11-02, 11-03, 11-09, 11-10) stops
+    # calling instead of failing 600 times; the names keep their reused answers and carried views (llm.STAGE_DOWN)
+    llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS = quota_gate(llm.DEADLINE), 0, 0
     try:
         for name in llm_agents:
             if llm.DEADLINE is not None and pd.Timestamp.now(tz="UTC") >= pd.Timestamp(llm.DEADLINE):
                 log.warning("agent %-13s skipped: Claude stage deadline %s ET passed", name, deadline)
+                out = []
+            elif llm.STAGE_DOWN and name not in config.LLM_REUSE_AGENTS:   # nothing to reuse: every name would need a call
+                log.warning("agent %-13s skipped: Claude stage down", name)
                 out = []
             else:
                 out = _run_agent(name, subset, ctx)
@@ -360,7 +392,18 @@ def main():
             return 2
 
     snapshots.take()                 # dated copy of the earnings-ai graph whenever it changed (point-in-time backtests later)
+    close_at = None
+    if not dry and config.EXEC_MODE == "close":
+        close_at = broker.session_close(today)
+        if close_at is None:
+            # 2026-11-18: asked before the agents. It was asked after them (2026-09-24), so a holiday ran the whole Claude
+            # stage, recorded predictions dated a day with no session and moved the conviction EMA and the carry-forward
+            # count by one step that no replay has
+            log.info("close mode: the market does not open today — no agents, no predictions, no orders")
+            return 0
     universe = universe_mod.load()
+    if universe_mod.STALE:
+        notes.append(universe_mod.STALE)
     if args.tickers:
         keep = {t.strip().upper() for t in args.tickers.split(",")}
         universe = {t: c for t, c in universe.items() if t in keep}
@@ -399,6 +442,10 @@ def main():
         if llm.STAGE_SKIPPED:
             cut_at = config.LLM_STAGE_DEADLINE_CLOSE if config.EXEC_MODE == "close" else config.LLM_STAGE_DEADLINE
             notes.append(f"Claude stage cut at {cut_at} ET: {llm.STAGE_SKIPPED} calls skipped, rule agents carried the rest")
+        if llm.STAGE_DOWN:
+            notes.append(f"Claude stage stopped: {llm.STAGE_DOWN}. {llm.STAGE_REFUSED} calls not made; reused and carried Claude "
+                         "views and the rule agents decided")
+            llm.STAGE_DOWN, llm.FAST_FAILS = None, 0      # the moderator makes its own attempt after the orders
         prediction_betas = learning_targets.latest_betas(closes, {s.ticker for s in signals}, today)
         ledger.add_predictions(today, signals, last_close, prediction_betas)
     if reuse and not dry:
@@ -417,12 +464,6 @@ def main():
     window_end = None                                                   # the last moment an order may go out (None: the open)
     prints_after = "15:30" if config.EXEC_MODE == "close" else "09:30"
     if not dry and config.EXEC_MODE == "close":                        # round 48: the close refresh window instead of the open
-        close_at = broker.session_close(today)
-        if close_at is None:                                            # 2026-09-24: holidays (a DAY order would wait for the next open)
-            log.info("close mode: the market does not open today — predictions recorded, no orders")
-            journal.publish_dashboard({"date": today, "weights": weights, "history": _previous_history(),
-                                       "notes": notes + ["market closed today: predictions recorded, no orders"]})
-            return 0
         refresh_at, cutoff, prints_after = close_times(close_at)        # 15:45 / 15:55 ET; 12:45 / 12:55 on half days
         window_end = pd.Timestamp(f"{today} {cutoff}", tz="America/New_York")
         if not wait_until_et(refresh_at, cutoff, today):

@@ -21,6 +21,13 @@ DEADLINE = None                # aware datetime; after it ask_json refuses new c
 TIMINGS = []                   # end-to-end seconds (queue wait + the call, timeouts included) since the last timing_summary()
 SKIPPED = 0                    # calls refused by the deadline since the last timing_summary()
 STAGE_SKIPPED = 0              # calls refused since the cycle reset it at the start of its Claude stage (dashboard note)
+STAGE_DOWN = None              # 2026-11-18: why the Claude stage stopped calling (an expired login, the subscription's limit). While
+                               # set, ask_json refuses new calls at once; reused answers and carried signals still flow. Set after
+                               # DOWN_AFTER fast failures in a row or by the cycle's quota check; the cycle resets it
+STAGE_REFUSED = 0              # calls refused because of STAGE_DOWN since the cycle reset it
+DOWN_AFTER = 12                # failures in a row, each within DOWN_FAST_S: two rounds of the six workers. A dead login or a spent
+DOWN_FAST_S = 30               # limit fails in ~4 s (11-09: 687 calls, 11-10: 576); a call that fails after minutes (a timeout,
+FAST_FAILS = 0                 # a bad answer) or any success starts the count again
 MODELS_SEEN = set()            # 2026-10-06: the serving configurations the server reported (system_fingerprint: model id/effort)
 API_ENABLED = False            # 2026-10-26: cycle.main / guardian.main set it from config.LLM_BACKEND; off for research scripts and tests
 API_OFF = None                 # why the API path stopped for this process (billing, budget, auth, bad request); None = still on
@@ -31,6 +38,49 @@ _LOCK = threading.Lock()
 
 class StageDeadline(RuntimeError):
     """Raised instead of calling Claude once DEADLINE has passed."""
+
+
+class StageDown(StageDeadline):
+    """Raised instead of calling Claude while STAGE_DOWN is set (the agents stay quiet about it, as for a deadline skip)."""
+
+
+def _detail(exc):
+    """The server's own text behind an HTTP 500 (the claude CLI's message: a login prompt, a usage limit), else the exception's."""
+    try:
+        return " ".join(json.loads(exc.read().decode("utf-8", "replace"))["error"]["message"].split())[:200]
+    except Exception:
+        return str(exc)[:200]
+
+
+def _failed(elapsed, exc):
+    """Count a failed local-server call; DOWN_AFTER fast ones in a row stop the stage."""
+    global FAST_FAILS, STAGE_DOWN
+    with _LOCK:
+        FAST_FAILS = FAST_FAILS + 1 if elapsed < DOWN_FAST_S else 0
+        if FAST_FAILS < DOWN_AFTER or STAGE_DOWN is not None:
+            return
+        STAGE_DOWN = f"{FAST_FAILS} calls in a row failed within {DOWN_FAST_S} s: {_detail(exc)}"
+    log.error("Claude stage down, no more calls this stage: %s", STAGE_DOWN)
+
+
+def quota(max_age_min=30):
+    """The subscription's usage as the desktop usage widget last logged it (config.USAGE_LOG: a row every five minutes from the
+    account's usage endpoint, no Claude call): {"week": percent, "week_resets": naive local datetime, "five_hour": ...,
+    "five_hour_resets": ...}, a value None when the widget had none. None when the log is missing, unreadable or its last
+    row is older than max_age_min, so a stopped widget never blocks a stage."""
+    try:
+        with open(config.USAGE_LOG, "rb") as f:
+            f.seek(max(0, os.path.getsize(config.USAGE_LOG) - 2000))
+            row = json.loads(f.read().decode("utf-8", "replace").strip().splitlines()[-1])
+        if (datetime.now() - datetime.strptime(row["at"], "%Y-%m-%d %H:%M:%S")).total_seconds() > max_age_min * 60:
+            return None
+        out = {}
+        for k in ("week", "five_hour"):
+            out[k] = None if row.get(k) is None else float(row[k])
+            out[k + "_resets"] = datetime.strptime(row[k + "_resets"], "%Y-%m-%d %H:%M") if row.get(k + "_resets") else None
+        return out
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
 
 
 def timing_summary():
@@ -199,7 +249,7 @@ def ask_json(system, user, schema=OPINION_SCHEMA, model=None, timeout=None, tool
     tools: comma list of Claude Code built-ins to allow, e.g. "WebSearch" (server-side web search).
     timeout: seconds end to end (queue wait + the call); None = config.LLM_TIMEOUT.
     effort: Claude Code effort for this call; None = config.LLM_EFFORT (2026-10-26: sent on every call)."""
-    global SKIPPED
+    global SKIPPED, STAGE_REFUSED, FAST_FAILS
     timeout = timeout or config.LLM_TIMEOUT
     if DEADLINE is not None and datetime.now(timezone.utc) >= DEADLINE:
         global STAGE_SKIPPED
@@ -207,6 +257,10 @@ def ask_json(system, user, schema=OPINION_SCHEMA, model=None, timeout=None, tool
             SKIPPED += 1
             STAGE_SKIPPED += 1
         raise StageDeadline(f"Claude stage deadline {DEADLINE.astimezone().strftime('%H:%M')} passed: call skipped")
+    if STAGE_DOWN is not None:
+        with _LOCK:
+            STAGE_REFUSED += 1
+        raise StageDown(f"Claude stage down ({STAGE_DOWN}): call skipped")
     t0 = time.time()
     if _use_api(model, tools):
         try:
@@ -241,9 +295,13 @@ def ask_json(system, user, schema=OPINION_SCHEMA, model=None, timeout=None, tool
                 raise
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.load(r)
+    except Exception as exc:
+        _failed(time.time() - t0, exc)
+        raise
     finally:
         TIMINGS.append(time.time() - t0)
     with _LOCK:
+        FAST_FAILS = 0
         MODELS_SEEN.add(str(data.get("system_fingerprint") or data.get("model") or "?"))
     content = data["choices"][0]["message"]["content"]
     return json.loads(content)

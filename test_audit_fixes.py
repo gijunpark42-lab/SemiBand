@@ -76,7 +76,8 @@ class RobustnessFixes(unittest.TestCase):
 
 class ReplayRoster(unittest.TestCase):
     def test_the_roster_is_rebuilt_from_the_live_list_every_run(self):
-        with patch.object(backtest, "_run", return_value=None), patch.object(config, "AGENTS", list(config.AGENTS)):
+        with patch.object(backtest, "_run", return_value=None), patch.object(config, "AGENTS", list(config.AGENTS)), \
+                patch.object(backtest, "publish_progress"):               # 2026-11-18: it overwrote state/backtest_progress.json
             backtest.run(exec_mode="open", extra=("momentum",))
             backtest.run(exec_mode="open", extra=("momentum",))
         self.assertEqual(backtest.PIT_AGENTS.count("momentum"), 1)

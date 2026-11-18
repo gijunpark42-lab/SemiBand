@@ -110,6 +110,7 @@ def main():
     seen, older = seen_titles(seen_by, today)
     exits = _load(EXITS, [])
     events = []
+    failed = 0                                                    # holdings whose new headlines Claude could not judge this check
     if not llm.ensure_server():
         log.error("local Claude server unavailable")
         return 1
@@ -127,7 +128,9 @@ def main():
             v = llm.ask_json(SYSTEM, user, schema=SCHEMA, effort=config.LLM_EFFORT_FINAL)
         except Exception as exc:
             log.warning("%s: %s", ticker, exc)
-            continue
+            failed += 1
+            seen.difference_update(i["title"].strip().lower() for i in fresh)   # 2026-11-18: not judged, so not seen: the next check
+            continue                                                            # gets them again (a failed call used to drop them for good)
         event = {"time": now.strftime("%Y-%m-%d %H:%M ET"), "ticker": ticker, "new_headlines": len(fresh),
                  "material": bool(v["material"]), "severity": round(float(v["severity"]), 2),
                  "action": v["action"], "reason": str(v["reason"])[:240], "executed": False}
@@ -154,10 +157,13 @@ def main():
     dash = _load(journal.DASHBOARD_FILE, {})
     dash["guardian"] = (dash.get("guardian") or [])
     dash["guardian"].append({"time": now.strftime("%Y-%m-%d %H:%M ET"), "holdings": len(positions),
-                             "checked": len(events), "events": events})
+                             "checked": len(events), "failed": failed, "events": events})
     dash["guardian"] = dash["guardian"][-50:]
     dash.pop("generated", None)
     journal.publish_dashboard(dash)
+    if failed:
+        log.error("%d of %d holdings with new headlines were not judged (the Claude call failed): asked again at the next check",
+                  failed, failed + len(events))
     log.info("checked %d holdings, %d with new headlines, %d exits", len(positions), len(events),
              sum(1 for e in events if e["executed"]))
     return 0

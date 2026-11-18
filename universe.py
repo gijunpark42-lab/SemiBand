@@ -5,12 +5,16 @@ per day) so a cycle still starts if OneDrive has not synced earnings-ai.
     python universe.py     force a refresh and print the list
 """
 import json
+import logging
 from datetime import date
 
 import broker
 import config
 
+log = logging.getLogger("universe")
 CACHE = config.STATE_DIR / "universe.json"
+STALE = None      # set by load() when today's refresh failed and an earlier day's cache was used; the cycle puts it on the
+                  # dashboard (2026-11-18: the fallback was silent and hid a month of failed refreshes)
 # User 2026-10-30: the earnings-ai map grows past the AI supply chain (banks, software), Trading stays on today's names.
 # A graph node outside this list never enters; the tradable / market-cap / exclusion filters still apply inside it.
 FROZEN = config.ROOT / "universe_frozen.json"
@@ -68,6 +72,8 @@ def refresh():
 def load():
     """{ticker: company_name}; refreshed once per calendar day; config.EXCLUDED_TICKERS never in it (a cache written before
     an exclusion is filtered too)."""
+    global STALE
+    STALE = None
     if CACHE.exists():
         data = json.loads(CACHE.read_text(encoding="utf-8"))
         if data.get("date") == date.today().isoformat():
@@ -76,7 +82,11 @@ def load():
         return refresh()
     except (OSError, ValueError) as exc:
         if CACHE.exists():
-            return _allowed(json.loads(CACHE.read_text(encoding="utf-8"))["tickers"])
+            data = json.loads(CACHE.read_text(encoding="utf-8"))
+            STALE = (f"universe refresh failed ({type(exc).__name__}: {' '.join(str(exc).split())[:120]}): "
+                     f"using the cache of {data.get('date')}")
+            log.warning(STALE)
+            return _allowed(data["tickers"])
         raise RuntimeError(f"cannot build the universe: {exc}") from exc
 
 

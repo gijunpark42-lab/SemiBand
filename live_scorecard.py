@@ -41,20 +41,33 @@ def regression(r, b, lags=5):
     return {"beta": beta, "alpha_annual": float(resid.mean() * 252), "alpha_t": t}
 
 
-def account_returns():
-    """Daily account returns from Alpaca's portfolio history (end-of-day equity)."""
+def stranded():
+    """Held assets that no longer trade: [{"symbol", "since" (broker.STRANDED's date or None), "value" (shares x the last price)}]."""
+    import broker
+    return [{"symbol": p.symbol, "since": broker.STRANDED.get(p.symbol), "value": float(p.qty) * float(p.lastday_price)}
+            for p in broker._client.get_all_positions() if not broker._client.get_asset(p.symbol).tradable]
+
+
+def account_returns(left_out=()):
+    """Daily account returns from Alpaca's portfolio history (end-of-day equity), with the `left_out` positions (stranded())
+    added back from the session the history drops them."""
     import broker
     from alpaca.trading.requests import GetPortfolioHistoryRequest
     h = broker._client.get_portfolio_history(GetPortfolioHistoryRequest(period="6M", timeframe="1D"))
     eq = pd.Series(h.equity, index=pd.to_datetime(h.timestamp, unit="s", utc=True).tz_convert("America/New_York").date)
     eq = eq[eq.index >= pd.Timestamp(START).date()].astype(float)
     eq = eq[eq > 0]
+    for s in left_out:
+        if s["since"]:
+            eq[eq.index >= pd.Timestamp(s["since"]).date()] += s["value"]
     return eq.pct_change().dropna(), eq
 
 
 def build():
     import market
-    rets, eq = account_returns()
+    left_out = stranded()
+    rets, eq = account_returns(left_out)
+    raw_rets, _ = account_returns()
     px = market.closes([config.BENCHMARK, "SPY"], lookback_days=120, cache=False)
     bench = px.pct_change(fill_method=None)
     bench.index = [d.date() for d in bench.index]
@@ -65,6 +78,7 @@ def build():
     return {"written_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "start": START, "sessions": len(common),
             "last": str(common[-1]) if common else None, "equity": float(eq.iloc[-1]) if len(eq) else None,
             "account": stats(r), "soxx": stats(s), "spy": stats(p), "beta_matched_soxx": stats(matched), "vs_soxx": reg,
+            "stranded": left_out, "account_as_alpaca_reports": stats(raw_rets.loc[common].to_numpy()),
             "note": "n sessions is small: a Sharpe's standard error is about sqrt(252/n); read the alpha t, not the point estimates"}
 
 
@@ -76,6 +90,10 @@ def main():
     for name, x in (("account", a), ("SOXX", s), ("SPY", card["spy"]), ("SOXX at the account's beta", m)):
         print(f"  {name:27s} {x['return']:+7.2%}  Sharpe {x['sharpe']:5.2f}  Sortino {x['sortino'] if x['sortino'] is not None else float('nan'):5.2f}  maxDD {x['max_drawdown']:.1%}")
     print(f"  vs SOXX: beta {v['beta']:.2f}, alpha {v['alpha_annual']:+.1%}/yr (NW t {v['alpha_t']:+.2f})")
+    for x in card["stranded"]:
+        print(f"  {x['symbol']} no longer trades: ${x['value']:,.0f} " + (f"added back from {x['since']}" if x["since"] else
+              "NOT added back (put the first session Alpaca's history drops it in broker.STRANDED)")
+              + f"; as Alpaca reports it the account is {card['account_as_alpaca_reports']['return']:+.2%}")
 
 
 if __name__ == "__main__":

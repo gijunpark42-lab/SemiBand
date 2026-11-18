@@ -36,7 +36,9 @@ Three read text with Claude, one call per stock per agent through a local server
 (three weeks of headlines). A `moderator` writes the minutes for each order and casts no vote.
 
 Shadow agents run and are scored every day but never vote. `insider` (opportunistic Form 4 purchases) is
-the current one. A shadow becomes a voting candidate only through its own pre-registered replay.
+one; `llm_change` (from 2026-11-12: Claude compares a name's new earnings call with the one before it) is the
+other, read by the rule pre-registered in RESEARCH.md 2026-11-12. A shadow becomes a voting candidate only
+through its own pre-registered test.
 
 ## How a day runs
 

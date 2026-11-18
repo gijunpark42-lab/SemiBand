@@ -6,6 +6,9 @@ The key is the prompt without its price line, plus the system prompt, the model 
 the prompt or the model asks again. An answer older than LLM_REUSE_MAX_DAYS, or a name whose 20-day move relative to SOXX
 shifted by LLM_REUSE_MOVE_PP points since the answer, is asked again too. Only fresh answers are stored
 (state/llm_reuse.json); a failed call leaves the stored answer as it was.
+
+2026-11-12: llm_nodus reuses too. Its key is taken from texts without the parts that change with no news on the name (the
+daily market block and the statements' refresh stamp, `key_on`); the prompt Claude gets is the full one.
 """
 import hashlib
 import json
@@ -61,8 +64,9 @@ class Session:
             return False
         return rel is None or entry.get("rel") is None or abs(rel - entry["rel"]) < config.LLM_REUSE_MOVE_PP
 
-    def ask(self, ticker, system, user, price_line):
-        k, rel = key(system, user, price_line), relative(price_line)
+    def ask(self, ticker, system, user, price_line, key_on=None):
+        """key_on: the (system, user) texts the key is taken from, when they differ from the ones sent."""
+        k, rel = key(*(key_on or (system, user)), price_line), relative(price_line)
         entry = self.cache.get(ticker)
         if entry and self._still_good(entry, k, rel):
             with self._lock:

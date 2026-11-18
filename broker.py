@@ -24,16 +24,39 @@ def clock():
     return _client.get_clock()
 
 
+STRANDED = {"SLP": "2026-10-07"}   # 2026-11-12: a held asset that stopped trading -> the first session Alpaca's daily history values
+                                   # it at zero. SLP was taken private at $18.50 a share in cash (closed 2026-10-06); the paper account
+                                   # never turned the 4,021 shares into cash, so the live equity counts $74,395 and the history does
+                                   # not: the 10-07 session shows -8.78% against SOXX -1.12%. If Alpaca ever pays the cash, the
+                                   # history steps back up on that day and the entry needs that day as its end
+
+
+def stranded_held():
+    """{symbol: dollars} of the STRANDED assets still held (shares x the last price)."""
+    return {p.symbol: float(p.qty) * float(p.lastday_price) for p in _client.get_all_positions() if p.symbol in STRANDED}
+
+
 def realized_vol(days=20):
     """Annualised std of the account's last `days` daily equity returns (portfolio history),
-    or None when fewer days exist (a new account) or the request fails. Feeds config.VOL_TARGET."""
+    or None when fewer days exist (a new account) or the request fails. Feeds config.VOL_TARGET.
+    2026-11-12 (user: fix it): the history leaves a STRANDED holding out, so the returns stood on a base $74k too small and
+    the vol target read about 9% too much vol; the holding's dollars are added back from its session on. When the positions
+    cannot be read, the history is used as Alpaca reports it (the number before this change)."""
+    from zoneinfo import ZoneInfo
     from alpaca.trading.requests import GetPortfolioHistoryRequest
     try:
         hist = _client.get_portfolio_history(GetPortfolioHistoryRequest(period="3M", timeframe="1D"))
-        eq = [float(v) for v in (hist.equity or []) if v and float(v) > 0]
+        rows = [(t, float(v)) for t, v in zip(hist.timestamp or [], hist.equity or []) if v and float(v) > 0]
     except Exception as exc:
         log.warning("portfolio history: %s", exc)
         return None
+    try:
+        held = stranded_held()
+    except Exception as exc:
+        log.warning("stranded holdings: %s (realised vol from the history as Alpaca reports it)", exc)
+        held = {}
+    ny = ZoneInfo("America/New_York")
+    eq = [v + sum(usd for s, usd in held.items() if datetime.fromtimestamp(t, ny).date().isoformat() >= STRANDED[s]) for t, v in rows]
     rets = [b / a - 1 for a, b in zip(eq[:-1], eq[1:])][-days:]
     if len(rets) < days:
         return None

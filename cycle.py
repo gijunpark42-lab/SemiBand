@@ -500,7 +500,7 @@ def main():
     twins_summary = {}
     try:                                                                  # paper twins (2026-09-18): counterfactual books, no orders
         twin_books = paper_twins.books(signals, model, shadow_model, groups, convictions_for_sizing, target_usd,
-                                       (sleeve_usd if config.IDLE_SLEEVE else 0.0), equity, realized, closes, prediction_betas)
+                                       (sleeve_usd if config.IDLE_SLEEVE else 0.0), equity, realized, closes, prediction_betas, today)
         paper_twins.record(today, twin_books, config.EXEC_MODE)
         paper_twins.mark(today, closes, market.official_opens)
         twins_summary = paper_twins.summary()

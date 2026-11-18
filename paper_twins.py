@@ -7,12 +7,16 @@ own control without extra Claude calls, accounts or orders. Books:
   no_floor    the live sizing without the beta floor
   alt_conf    customer_momentum under the other confidence rule (constant 0.5 <-> 0.3 + 0.05 x customers)
   raw_target  the raw-return shadow model's convictions under the live sizing
+  no_llm      (2026-11-12) the live model with the Claude agents' votes left out: the same weights, its own conviction EMA,
+              the names the live book could size. Next to live_model it shows what the Claude stage adds to the book
 State: state/paper_twins.json ({"books": {date: {name: {"weights", "mode"}}}, "curves": {name: [{date, ret, equity}]},
-"drifted": {name: weights}}). A close-mode book dated t earns close t -> close t+1; an open-mode book dated t earns open t+1 ->
-open t+2; both are marked at the first cycle that has the prices (two sessions later). Read-only on the market; no orders, no LLM.
+"drifted": {name: weights}, "ema": {name: {date: convictions}}}). A close-mode book dated t earns close t -> close t+1; an
+open-mode book dated t earns open t+1 -> open t+2; both are marked at the first cycle that has the prices (two sessions later).
+Read-only on the market; no orders, no LLM.
 """
 import json
 import re
+from datetime import date
 
 import pandas as pd
 
@@ -21,7 +25,7 @@ import learner
 import portfolio
 from agents.base import Signal, clip
 
-NAMES = ("live_model", "open_exec", "no_floor", "alt_conf", "raw_target")
+NAMES = ("live_model", "open_exec", "no_floor", "alt_conf", "raw_target", "no_llm")
 
 
 def _path():
@@ -47,6 +51,31 @@ def demeaned(signals, model, groups):
     if config.DEMEAN_CONVICTION and conv:
         conv, _ = learner.demean(conv, groups, config.DEMEAN_GROUP_MIN)
     return conv
+
+
+def smoothed(name, convictions, today):
+    """cycle.smooth_convictions on a twin's own convictions (state "ema": {name: {date: convictions}}, the last 5 dates)."""
+    a = config.CONVICTION_EMA
+    if not a or not 0 < a < 1 or not convictions:
+        return convictions
+    d = load()
+    hist = d.setdefault("ema", {}).setdefault(name, {})
+    earlier = sorted(x for x in hist if x < today)
+    prev = hist[earlier[-1]] if earlier and (date.fromisoformat(today) - date.fromisoformat(earlier[-1])).days <= 7 else {}
+    out = {t: a * c + (1 - a) * prev.get(t, c) for t, c in convictions.items()}
+    hist[today] = {t: round(c, 6) for t, c in out.items()}
+    d["ema"][name] = {x: hist[x] for x in sorted(hist)[-5:]}
+    save(d)
+    return out
+
+
+def no_llm_convictions(signals, model, groups, today, sizable):
+    """The live convictions without the Claude agents' votes, in the live order: predict, EMA, demean, the sizable names."""
+    conv, _ = learner.predict([s for s in signals if not s.agent.startswith("llm_")], model)
+    conv = smoothed("no_llm", conv, today)
+    if config.DEMEAN_CONVICTION and conv:
+        conv, _ = learner.demean(conv, groups, config.DEMEAN_GROUP_MIN)
+    return {t: c for t, c in conv.items() if t in sizable}
 
 
 def alt_conf_signals(signals):
@@ -78,8 +107,8 @@ def book(convictions, equity, realized, closes, betas, floor=True):
     return w
 
 
-def books(signals, model, shadow_model, groups, convictions, target_usd, sleeve_usd, equity, realized, closes, betas):
-    """The five books' target weights for today."""
+def books(signals, model, shadow_model, groups, convictions, target_usd, sleeve_usd, equity, realized, closes, betas, today=None):
+    """The books' target weights for today (no_llm needs `today` for its conviction EMA)."""
     live = {t: usd / equity for t, usd in target_usd.items()}
     if sleeve_usd and config.IDLE_SLEEVE:
         live[config.IDLE_SLEEVE] = live.get(config.IDLE_SLEEVE, 0.0) + sleeve_usd / equity
@@ -87,6 +116,8 @@ def books(signals, model, shadow_model, groups, convictions, target_usd, sleeve_
     out["no_floor"] = book(convictions, equity, realized, closes, betas, floor=False)
     out["alt_conf"] = book(demeaned(alt_conf_signals(signals), model, groups), equity, realized, closes, betas)
     out["raw_target"] = book(demeaned(signals, shadow_model, groups), equity, realized, closes, betas) if shadow_model else {}
+    if today:
+        out["no_llm"] = book(no_llm_convictions(signals, model, groups, today, convictions), equity, realized, closes, betas)
     return out
 
 

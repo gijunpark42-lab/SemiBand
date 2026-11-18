@@ -35,7 +35,9 @@ LLM_EFFORT = "high"               # Claude Code effort for the live Opus calls (
                                   # 2026-10-26 (user): high for the per-stock agents (server logs: high 15 s, max 71 s mean per call), with the
                                   # inputs they read widened instead; every call now sends its effort, so a running server's start value no longer matters
 LLM_EFFORT_FINAL = "max"          # 2026-10-26 (user): the last-stage Claude calls stay on Opus max: the guardian's exit judgment and the moderator's minutes
-LLM_BACKEND = "api_first"         # 2026-10-26 (user: "api 크레딧 먼저 쓰자"): the live cycle and the guardian call the Claude API
+LLM_BACKEND = "local"             # 2026-10-28 (user: "앞으로 모든 거 ask 빼고 api 사용이 아니라 로컬 클로드 로그인 쓰게 하자"): back to
+                                  # the local server only (Claude subscription login); the API path below stays for the record.
+                                  # Was "api_first" from 2026-10-26 (user: "api 크레딧 먼저 쓰자"): the live cycle and the guardian call the Claude API
                                   # (ANTHROPIC_API_KEY_TRADING in .env; a name `claude -p` does not read, so the local server stays on the
                                   # subscription) until LLM_API_BUDGET_USD is spent or the API refuses for billing, then the local server as
                                   # before; any other API failure sends that one call to the local server. "local" = the local server only.
@@ -96,9 +98,16 @@ AGENTS = [
                        # (statements, deals, financials, insiders, financing, screener) plus memory/GPU prices and hyperscaler capex.
                        # No replay is possible (Claude); the learner weights it from its live scores like the other Claude agents
 ]
-SHADOW_AGENTS = ("insider",)      # agents run and recorded every cycle and scored like the others, but never voting: no feature, no
+SHADOW_AGENTS = ("insider", "llm_change")   # agents run and recorded every cycle and scored like the others, but never voting: no feature, no
                                   # prior share, no weight, no place in the per-name breakdown. A candidate builds its live record
-                                  # here; promotion needs its own pre-registered test (RESEARCH.md 2026-09-16, shadow agents)
+                                  # here; promotion needs its own pre-registered test (RESEARCH.md 2026-09-16, shadow agents).
+                                  # llm_change (2026-11-12, user: "1,2"): Claude compares a name's newest earnings call with the one
+                                  # before it, only while the call is new (agents/llm_change.py; reading rule in RESEARCH.md 2026-11-12)
+LLM_CHANGE_FROM = "2026-11-12"    # llm_change's first cycle date (user 2026-11-12: "오늘부터 켜버려"; it was set to 11-18, after the
+                                  # subscription's weekly reset, 56% of the week being used by 11-12 01:00 PT). Measured 11-12: 19 names
+                                  # have a call of the last five days; 1-31 names a day had a new call in
+                                  # the last three weeks, two calls' statements are 16k chars at the median (40k at most): about 1%
+                                  # of the stage's input on the busiest day. None = off
 HORIZONS = (10, 20)               # trading days after which a prediction is scored. v2.3 (2026-09-11 search, daily refits): dropping the 5-day
                                   # horizon was the biggest single gain (5-day abnormal returns are mostly noise): OOS Sharpe 0.92 -> 1.4-1.7
 
@@ -186,16 +195,21 @@ INSIDER_REFRESH_IN_CYCLE = False  # 2026-09-22: the cycle never fetches insider 
                                   # in-cycle refresh ran 1,316 s against its 300 s budget and delayed the voting Claude agents
 LLM_ORDER = ("llm_news", "llm_nodus", "llm_guidance", "llm_supply")   # Claude-stage order: news first, because a headline signal cannot be
                                   # carried to another day, so it is the agent the deadline must not cut; llm_nodus next (2026-10-26):
-                                  # it has no carry-forward, while the last two do
-CARRY_FORWARD_AGENTS = ("llm_supply", "llm_guidance")   # 2026-09-22 (user): when a call fails or is skipped, reuse the name's
-CARRY_FORWARD_SESSIONS = 3        # last signal from the last N recorded sessions (slow-moving inputs); llm_news is never carried
+                                  # it had no carry-forward then; it has one since 2026-11-12 and keeps its place (the widest input)
+CARRY_FORWARD_AGENTS = ("llm_supply", "llm_guidance", "llm_nodus")   # 2026-09-22 (user): when a call fails or is skipped, reuse the name's
+CARRY_FORWARD_SESSIONS = 3        # last signal from the last N recorded sessions (slow-moving inputs); llm_news is never carried.
+                                  # llm_nodus since 2026-11-12: the weekly limit (11-06, 11-09) and an expired login (11-10) left it
+                                  # with 203, 0 and 0 signals of 270, and a vote that vanishes for every name moves the ranking
 CONVICTION_EMA = 0.5              # round 52 (adopted 2026-09-23): the traded convictions are smoothed before demeaning, conv = a x today
                                   # + (1 - a) x the previous cycle's smoothed value (state/conviction_ema.json; a name without one keeps
                                   # its own; a previous value older than 7 days is ignored). At the measured 20 bps: 2024-26 +1016% / 2.24 /
                                   # 28.7% against +770% / 1.94 / 28.6%, turnover 0.50 -> 0.32; 2019-23 +31% / 0.18 / 50.5% against -24% /
                                   # -0.17 / 60.5%. None = off
-LLM_REUSE_AGENTS = ("llm_supply", "llm_guidance")   # 2026-09-22 (user): reuse a name's last answer while its prompt minus the price
-                                  # line is unchanged (agents/llm_reuse.py); 164/176 supply reports were identical 09-18 -> 09-22
+LLM_REUSE_AGENTS = ("llm_supply", "llm_guidance", "llm_nodus", "llm_change")   # 2026-09-22 (user): reuse a name's last answer while its prompt minus the price
+                                  # line is unchanged (agents/llm_reuse.py); 164/176 supply reports were identical 09-18 -> 09-22.
+                                  # llm_nodus since 2026-11-12 (its key also leaves out the market block and the statements' refresh
+                                  # stamp): 56-72% of its dossiers unchanged after a market-data night, 31-45% after an enrich night.
+                                  # llm_change (shadow): its prompt has no price, so one call is asked once
 LLM_REUSE_MAX_DAYS = 7            # calendar days an answer may be reused before the name is asked again anyway
 LLM_REUSE_MOVE_PP = 10.0          # ask again once the 20-day move relative to SOXX shifted this many points since the answer
                                   # (recent history: 10% of names after 1 session, 25% after 3, 34% after 5)

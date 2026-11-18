@@ -9,17 +9,25 @@ spot prices and TrendForce releases, GPU rental prices, hyperscaler capex and ba
 
 Read straight from earnings-ai/graph (read-only), not through the Nodus42 MCP server (user: "mcp로 읽지마"): the MCP
 serves only the graph, the screener and the evidence, and a tool round trip per section costs more time and tokens
-than one prompt. One call per name; no answer reuse, because the market block changes every day.
+than one prompt. One call per name.
+
+2026-11-12: a name's last answer is reused while its own dossier is unchanged (agents/llm_reuse.py, the rules llm_supply
+and llm_guidance follow: at most LLM_REUSE_MAX_DAYS, asked again after a LLM_REUSE_MOVE_PP move against SOXX). The key
+leaves out the price line, the market block and the statements' refresh stamp, which change with no news on the name;
+every fresh call still gets all of them. Measured on five map states 11-05..11-11: 56-72% of the 270 dossiers were
+unchanged after a market-data night and 31-45% after an enrich night; the agent was 70% of the Claude stage's input
+tokens (7.3M of 10.4M on 11-05), and the subscription's weekly limit cut the stage on 11-06 and 11-09.
 """
 import functools
 import json
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import config
 import market
-from agents import llm
+from agents import llm, llm_reuse
 from agents.base import Signal
 from agents.llm_guidance import _label_date
 from agents.supply_chain import _load
@@ -36,6 +44,7 @@ INSIDER_DAYS = 90          # insider trades: totals over this window and its lat
 INSIDER_ROWS = 15
 FINANCING_DAYS = 365
 TRENDFORCE_ROWS = 12       # latest TrendForce memory price releases
+_STAMP = re.compile(r"^(Financial statements \([^\n]*?); updated [^;\n]*;", re.M)   # the refresh date: new most nights, no new numbers
 
 SYSTEM = (
     "You are the lead analyst of a portfolio that trades the AI semiconductor and infrastructure supply chain. You are "
@@ -287,18 +296,24 @@ def market_block():
     return "\n".join(x for x in lines if x)
 
 
-def _one(ticker, nid, price_line, system):
+def _one(ticker, nid, price_line, system, reuse=None):
+    since = None
     try:
         block = dossier(nid, price_line)
         if not block:
             return None
-        o = llm.ask_json(system, f"{block}\n\n{FOOTER}")
+        user = f"{block}\n\n{FOOTER}"
+        if reuse:
+            o, since = reuse.ask(ticker, system, user, price_line, key_on=(SYSTEM, _STAMP.sub(r"\1;", user)))
+        else:
+            o = llm.ask_json(system, user)
     except llm.StageDeadline:   # the cycle's Claude stage was cut: quiet, the stage log carries the count
         return None
     except Exception as exc:    # one bad call or file must not kill the cycle
         log.warning("%s %s: %s", NAME, ticker, exc)
         return None
-    return Signal(NAME, ticker, o["direction"], o["confidence"], int(o["horizon_days"]), str(o["reason"])[:200]).clipped()
+    reason = str(o["reason"]) if since is None else f"reused from {since} (same input): {o['reason']}"
+    return Signal(NAME, ticker, o["direction"], o["confidence"], int(o["horizon_days"]), reason[:200]).clipped()
 
 
 def run(universe: dict, ctx: dict) -> list[Signal]:
@@ -308,6 +323,10 @@ def run(universe: dict, ctx: dict) -> list[Signal]:
     system = f"{SYSTEM}\n\nMarket-wide data from the same map:\n{market_block()}"
     closes = ctx["closes"]
     live = market.live_prices(list(universe) + [config.BENCHMARK])   # today's pre-market trades where there are any (user 2026-09-15)
+    reuse = llm_reuse.Session(NAME, ctx.get("today") or date.today().isoformat()) if NAME in config.LLM_REUSE_AGENTS else None
     with ThreadPoolExecutor(max_workers=config.LLM_WORKERS) as pool:
-        results = list(pool.map(lambda kv: _one(kv[0], kv[1], market.move_line(closes, kv[0], live), system), universe.items()))
+        results = list(pool.map(lambda kv: _one(kv[0], kv[1], market.move_line(closes, kv[0], live), system, reuse), universe.items()))
+    if reuse:
+        reuse.save()
+        log.info("%s: %d answers reused (same input), %d asked", NAME, reuse.reused, len(reuse.updates))
     return [s for s in results if s]

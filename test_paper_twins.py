@@ -66,6 +66,25 @@ class Books(unittest.TestCase):
         self.assertGreater(with_floor.get(config.IDLE_SLEEVE, 0.0), 0.3)          # the floor puts SOXX in
         self.assertLess(with_floor["ETR"], without["ETR"] + 1e-12)              # and never enlarges a stock
 
+    def test_no_llm_leaves_out_the_claude_votes_and_keeps_its_own_ema(self):
+        """2026-11-12: the same model without the llm_* signals, smoothed against its own previous day, sizable names only."""
+        import learner
+        free = [Signal("technical", "AAA", 0.8, 0.9, 10, "x"), Signal("technical", "BBB", -0.2, 0.9, 10, "x"),
+                Signal("technical", "CCC", 0.5, 0.9, 10, "x")]
+        claude = [Signal("llm_nodus", "BBB", 1.0, 1.0, 10, "x"), Signal("llm_news", "AAA", -1.0, 1.0, 10, "x")]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "STATE_DIR", Path(tmp)), \
+                patch.object(config, "CONVICTION_EMA", 0.5), patch.object(config, "DEMEAN_CONVICTION", False):
+            raw, _ = learner.predict(free, None)
+            day1 = paper_twins.no_llm_convictions(free + claude, None, None, "2026-11-12", {"AAA", "BBB"})
+            self.assertEqual(set(day1), {"AAA", "BBB"})                           # CCC is not a name the live book could size
+            self.assertAlmostEqual(day1["AAA"], raw["AAA"])                       # no previous day: unsmoothed, the Claude votes gone
+            flipped = [Signal(s.agent, s.ticker, -s.direction, s.confidence, s.horizon, s.reason) for s in free]
+            day2 = paper_twins.no_llm_convictions(flipped + claude, None, None, "2026-11-13", {"AAA", "BBB"})
+            self.assertAlmostEqual(day2["AAA"], 0.5 * -raw["AAA"] + 0.5 * raw["AAA"], places=5)   # smoothed against its own 11-12 value (stored to 6 places)
+            self.assertEqual(sorted(paper_twins.load()["ema"]["no_llm"]), ["2026-11-12", "2026-11-13"])
+            paper_twins.record("2026-11-13", {"live_model": {"AAA": 1.0}}, "close")
+            self.assertIn("no_llm", paper_twins.load()["ema"])                    # recording the books keeps the EMA state
+
 
 if __name__ == "__main__":
     unittest.main()

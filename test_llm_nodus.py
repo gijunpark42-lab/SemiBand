@@ -1,4 +1,5 @@
-"""llm_nodus (2026-10-26): the whole-map dossier per name, the shared market block, and a failed call staying quiet.
+"""llm_nodus (2026-10-26): the whole-map dossier per name, the shared market block, and a failed call staying quiet;
+2026-11-12: answer reuse while the name's own dossier is unchanged.
 
     set ALPACA_API_KEY=x && set ALPACA_SECRET_KEY=x && python -m unittest -v test_llm_nodus
 """
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import config
-from agents import llm, llm_nodus, supply_chain
+from agents import llm, llm_nodus, llm_reuse, supply_chain
 
 TODAY = date(2026, 10, 26)
 
@@ -97,6 +98,49 @@ class Dossier(unittest.TestCase):
             s = llm_nodus._one("CA", "Chip A", "PRICE LINE", "SYS")
         self.assertEqual((s.agent, s.ticker, s.direction), ("llm_nodus", "CA", 0.4))
         self.assertEqual(ask.call_args.args[0], "SYS")
+
+    def test_reuse_ignores_the_market_block_the_price_line_and_the_refresh_stamp(self):
+        """2026-11-12: the same dossier is asked once; a new fact on the name asks again."""
+        answer = {"direction": 0.4, "confidence": 0.5, "horizon_days": 20, "reason": "deal"}
+        fin = Path(self.tmp.name) / "graph" / "financials" / "chip-a.json"
+        graph = Path(self.tmp.name) / "graph" / "merged_graph.json"
+
+        def edit(path, change):
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            change(obj)
+            path.write_text(json.dumps(obj), encoding="utf-8")
+            supply_chain._load.cache_clear()
+            llm_nodus._data.cache_clear()
+
+        def one(today, price_line, system):
+            session = llm_reuse.Session("llm_nodus", today)
+            s = llm_nodus._one("CA", "Chip A", price_line, system, session)
+            session.save()
+            return s
+
+        edit(fin, lambda f: f.update(updated="2026-10-25"))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as state, patch.object(config, "STATE_DIR", Path(state)), \
+                patch.object(llm, "ask_json", return_value=answer) as ask:
+            fresh = one("2026-10-26", "PRICE LINE", f"{llm_nodus.SYSTEM}\n\nmarket block A")
+            self.assertIn("updated 2026-10-25", ask.call_args.args[1])                     # the prompt sent is the full one
+            self.assertEqual(ask.call_args.args[0], f"{llm_nodus.SYSTEM}\n\nmarket block A")
+            edit(fin, lambda f: f.update(updated="2026-10-26"))
+            again = one("2026-10-27", "ANOTHER PRICE LINE", f"{llm_nodus.SYSTEM}\n\nmarket block B")
+            self.assertEqual(ask.call_count, 1)
+            self.assertEqual(fresh.reason, "deal")
+            self.assertEqual(again.reason, "reused from 2026-10-26 (same input): deal")
+            self.assertEqual((again.direction, again.confidence, again.horizon), (fresh.direction, fresh.confidence, fresh.horizon))
+            edit(graph, lambda g: g["nodes"][0]["quarterly_data"].append(
+                {"quarter": "Chip A 8-K (10-27-2026)", "signal": "new order", "figure": "$1B"}))
+            self.assertEqual(one("2026-10-28", "PRICE LINE", f"{llm_nodus.SYSTEM}\n\nmarket block B").reason, "deal")
+            self.assertEqual(ask.call_count, 2)
+            edit(fin, lambda f: f["estimates"]["quarter"].update(revenue_avg=1200.0))       # a consensus revision is news
+            one("2026-10-29", "PRICE LINE", f"{llm_nodus.SYSTEM}\n\nmarket block B")
+            self.assertEqual(ask.call_count, 3)
+
+    def test_the_live_config_reuses_and_carries_llm_nodus(self):
+        self.assertIn("llm_nodus", config.LLM_REUSE_AGENTS)
+        self.assertIn("llm_nodus", config.CARRY_FORWARD_AGENTS)
 
 
 if __name__ == "__main__":

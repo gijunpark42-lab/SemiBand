@@ -11,14 +11,18 @@ import broker
 import config
 
 CACHE = config.STATE_DIR / "universe.json"
+# User 2026-10-30: the earnings-ai map grows past the AI supply chain (banks, software), Trading stays on today's names.
+# A graph node outside this list never enters; the tradable / market-cap / exclusion filters still apply inside it.
+FROZEN = config.ROOT / "universe_frozen.json"
 
 
 def _from_graph():
     graph = json.loads((config.EARNINGS_AI_DIR / "graph" / "merged_graph.json").read_text(encoding="utf-8"))
+    frozen = set(json.loads(FROZEN.read_text(encoding="utf-8")))
     tickers = {}
     for n in graph["nodes"]:
         t = (n.get("ticker") or "").strip().upper()
-        if t and n.get("status") == "public" and n.get("exchange") in config.US_EXCHANGES:
+        if t in frozen and n.get("status") == "public" and n.get("exchange") in config.US_EXCHANGES:
             tickers[t] = n["id"]          # ticker -> graph node id (company name)
     return tickers
 

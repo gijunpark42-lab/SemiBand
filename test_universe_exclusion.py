@@ -37,6 +37,18 @@ class Exclusion(unittest.TestCase):
     def test_shel_is_excluded_live(self):
         self.assertIn("SHEL", config.EXCLUDED_TICKERS)
 
+    def test_a_graph_node_outside_the_frozen_list_stays_out(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            (root / "graph").mkdir()
+            nodes = [{"id": name, "ticker": ticker, "status": "public", "exchange": "NYSE"}
+                     for ticker, name in (("NVDA", "NVIDIA"), ("JPM", "JPMorgan Chase"))]
+            (root / "graph" / "merged_graph.json").write_text(json.dumps({"nodes": nodes}), encoding="utf-8")
+            frozen = root / "universe_frozen.json"
+            frozen.write_text('["NVDA"]', encoding="utf-8")
+            with patch.object(config, "EARNINGS_AI_DIR", root), patch.object(universe, "FROZEN", frozen):
+                self.assertEqual(universe._from_graph(), {"NVDA": "NVIDIA"})
+
 
 if __name__ == "__main__":
     unittest.main()

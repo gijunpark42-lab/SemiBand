@@ -92,14 +92,29 @@ def window_still_open(window_end):
     return pd.Timestamp.now(tz="America/New_York") < window_end
 
 
+def before_close(close_at, hhmm):
+    """An ET clock time set before the session's close (a naive ET datetime: 16:00, or 13:00 on half days) at the distance
+    hhmm keeps before 16:00: "15:45" -> "15:45" on a full day, "12:45" on a half day."""
+    h, m = map(int, hhmm.split(":"))
+    return (close_at - timedelta(minutes=16 * 60 - (h * 60 + m))).strftime("%H:%M")
+
+
 def close_times(close_at):
     """(refresh, cutoff, prints_after) ET clock times for close mode, set before the session's close (a naive ET datetime:
     16:00, or 13:00 on half days) at the distances CLOSE_REFRESH_TIME, the order cutoff and 15:30 keep before 16:00."""
-    def before_close(hhmm):
-        h, m = map(int, hhmm.split(":"))
-        return (close_at - timedelta(minutes=16 * 60 - (h * 60 + m))).strftime("%H:%M")
     cutoff = config.MOC_CUTOFF if config.CLOSE_ORDER_TYPE == "moc" else config.CLOSE_ORDER_CUTOFF
-    return before_close(config.CLOSE_REFRESH_TIME), before_close(cutoff), before_close("15:30")
+    return (before_close(close_at, config.CLOSE_REFRESH_TIME), before_close(close_at, cutoff),
+            before_close(close_at, "15:30"))
+
+
+def stage_deadline(ctx):
+    """The Claude stage's ET deadline. 2026-12-19: in close mode it moves with the session's close, so a half day (12-24,
+    close 13:00 ET) cuts the stage at 12:35 ET, before its 12:45 refresh, instead of at a 15:35 after the close."""
+    if config.EXEC_MODE != "close":
+        return config.LLM_STAGE_DEADLINE
+    if config.LLM_STAGE_DEADLINE_CLOSE and ctx.get("close_at") is not None:
+        return before_close(ctx["close_at"], config.LLM_STAGE_DEADLINE_CLOSE)
+    return config.LLM_STAGE_DEADLINE_CLOSE
 
 
 def extended_session_open(close_at):
@@ -167,7 +182,7 @@ def run_agents(universe, ctx, model, held, use_llm):
     keep = set(ranked[:config.LLM_MAX_TICKERS]) | (set(held) & set(universe))
     order = [t for t in universe if t in held] + [t for t in ranked if t in keep and t not in held]
     subset = {t: universe[t] for t in order}          # holdings first, then by prelim |conviction|
-    deadline = config.LLM_STAGE_DEADLINE_CLOSE if config.EXEC_MODE == "close" else config.LLM_STAGE_DEADLINE   # round 48
+    deadline = stage_deadline(ctx)    # round 48; follows a half day's early close since 2026-12-19
     if deadline:      # no new Claude call after this ET time: the Claude stage must end before the execution window
         llm.DEADLINE = pd.Timestamp(f"{ctx['today']} {deadline}", tz="America/New_York").tz_convert("UTC").to_pydatetime()
     llm.timing_summary()                # start the stage's timings clean
@@ -176,6 +191,7 @@ def run_agents(universe, ctx, model, held, use_llm):
     # 2026-11-18: a stage whose calls cannot succeed (the login expired, a limit is spent: 11-02, 11-03, 11-09, 11-10) stops
     # calling instead of failing 600 times; the names keep their reused answers and carried views (llm.STAGE_DOWN)
     llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS = quota_gate(llm.DEADLINE), 0, 0
+    llm.NET_RETRY_AT = None
     try:
         for name in llm_agents:
             if llm.DEADLINE is not None and pd.Timestamp.now(tz="UTC") >= pd.Timestamp(llm.DEADLINE):
@@ -415,6 +431,11 @@ def main():
     last_close = {t: float(closes[t].dropna().iloc[-1]) for t in universe if t in closes.columns and closes[t].dropna().size}
 
     reuse = args.reuse_signals or REUSE_MARKER.exists()
+    if not reuse and not dry and ledger.predictions_on(today):
+        # 2026-12-19: the 12-24 half day gets an extra 08:00 PT start; the weekly 10:00 PT start that day must not run the
+        # day a second time (a second set of predictions, after-hours orders). A deliberate re-run uses --reuse-signals.
+        log.info("cycle already ran today (%s has predictions): nothing to do; re-run with --reuse-signals", today)
+        return 0
     recorded = ledger.predictions_on(today) if reuse else []
     model = learner.load() if recorded else None
     if model is not None:                # a re-run of a day already scored and fitted: keep that model
@@ -428,7 +449,7 @@ def main():
 
     positions = broker.positions()
 
-    ctx = {"closes": closes, "today": today}
+    ctx = {"closes": closes, "today": today, "close_at": close_at}
     if recorded:
         # Signals already recorded today by a stopped run: reuse them, so no agent and no Claude call runs twice.
         signals = [Signal(r["agent"], r["ticker"], r["direction"], r["confidence"], r["horizon"], r["reason"]) for r in recorded]
@@ -440,12 +461,13 @@ def main():
             llm.ensure_server()           # 2026-09-22: warm the Claude server while the rule agents run
         signals = run_agents(universe, ctx, model, positions, use_llm=not args.no_llm)
         if llm.STAGE_SKIPPED:
-            cut_at = config.LLM_STAGE_DEADLINE_CLOSE if config.EXEC_MODE == "close" else config.LLM_STAGE_DEADLINE
+            cut_at = stage_deadline(ctx)
             notes.append(f"Claude stage cut at {cut_at} ET: {llm.STAGE_SKIPPED} calls skipped, rule agents carried the rest")
         if llm.STAGE_DOWN:
             notes.append(f"Claude stage stopped: {llm.STAGE_DOWN}. {llm.STAGE_REFUSED} calls not made; reused and carried Claude "
                          "views and the rule agents decided")
             llm.STAGE_DOWN, llm.FAST_FAILS = None, 0      # the moderator makes its own attempt after the orders
+            llm.NET_RETRY_AT = None
         prediction_betas = learning_targets.latest_betas(closes, {s.ticker for s in signals}, today)
         ledger.add_predictions(today, signals, last_close, prediction_betas)
     if reuse and not dry:

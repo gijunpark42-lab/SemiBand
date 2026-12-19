@@ -68,11 +68,11 @@ class UniverseRefresh(unittest.TestCase):
 
 class _CleanStage(unittest.TestCase):
     def setUp(self):
-        self._saved = (llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS)
-        llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS = None, None, 0, 0
+        self._saved = (llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS, llm.NET_RETRY_AT)
+        llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS, llm.NET_RETRY_AT = None, None, 0, 0, None
 
     def tearDown(self):
-        llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS = self._saved
+        llm.DEADLINE, llm.STAGE_DOWN, llm.STAGE_REFUSED, llm.FAST_FAILS, llm.NET_RETRY_AT = self._saved
 
 
 class StageDown(_CleanStage):
@@ -105,6 +105,28 @@ class StageDown(_CleanStage):
         with patch.object(llm.urllib.request, "urlopen", lambda req, timeout=None: _Reply({"direction": 1})):
             self.assertEqual(llm.ask_json("s", "u"), {"direction": 1})
         self.assertEqual(llm.FAST_FAILS, 0)
+
+    def test_slow_network_failures_stop_the_stage_and_it_retries_once_later(self):
+        def unreachable():                                                         # 12-18: the CLI retried ENOTFOUND ~150 s
+            body = io.BytesIO(json.dumps({"error": {"message": "claude error: API Error: Can't reach the API server — "
+                                                                "check your internet or DNS (ENOTFOUND)"}}).encode())
+            return urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, body)
+
+        with self.assertLogs(llm.log, level="ERROR"):
+            for _ in range(llm.DOWN_AFTER):
+                llm._failed(150.0, unreachable())
+        self.assertIn("could not reach Claude (network)", llm.STAGE_DOWN)
+        with self.assertRaises(llm.StageDown):
+            llm.ask_json("s", "u")                                                 # refused while the retry wait runs
+        llm.NET_RETRY_AT = 0                                                       # the wait is over
+        with patch.object(llm.urllib.request, "urlopen", lambda req, timeout=None: _Reply({"direction": 1})):
+            self.assertEqual(llm.ask_json("s", "u"), {"direction": 1})             # the network is back: calls flow again
+        self.assertIsNone(llm.STAGE_DOWN)
+        llm.STAGE_DOWN, llm.NET_RETRY_AT, llm.FAST_FAILS = "x", 0, 0
+        llm._net_retry()
+        with self.assertLogs(llm.log, level="ERROR"):
+            llm._failed(150.0, unreachable())                                      # still down: one failure stops it again
+        self.assertIn("could not reach Claude (network)", llm.STAGE_DOWN)
 
     def test_an_agent_goes_quiet_when_the_stage_is_down(self):
         from agents import llm_news

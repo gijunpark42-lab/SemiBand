@@ -123,7 +123,9 @@ export const strandedHeld = (positions: Position[]) => positions.filter((p) => p
 export const getAccount = () => get<Account>("/v2/account");
 export const getPositions = () => get<Position[]>("/v2/positions");
 export const getHistory = () =>
-  get<History>("/v2/account/portfolio/history?period=3M&timeframe=1D");
+  // From before BENCHMARK_START (performance.ts needs the 09-09 close as the opening baseline); a bare period=3M
+  // rolled past it in December. Alpaca returns only one month after `start` unless `end` is given too.
+  get<History>(`/v2/account/portfolio/history?start=2026-09-01T00:00:00Z&end=${new Date().toISOString().slice(0, 19)}Z&timeframe=1D`);
 
 async function blob<T>(url: string | undefined): Promise<T | null> {
   // Files live in a private Blob store: read them with the store token.

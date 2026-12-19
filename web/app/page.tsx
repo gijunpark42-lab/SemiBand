@@ -133,7 +133,7 @@ export default async function Page() {
         )}
       </div>
 
-      <h2>Account equity <span>Last 3 months · live mark at the end</span></h2>
+      <h2>Account equity <span>Since Sep 1 · live mark at the end</span></h2>
       <div className="card"><EquityChart points={livePoints} /></div>
 
       <h2>Benchmark comparison <span>Since the study started · live mark at the end</span></h2>

@@ -28,6 +28,14 @@ class CloseWindow(unittest.TestCase):
         with patch.object(config, "CLOSE_ORDER_TYPE", "moc"):
             self.assertEqual(cycle.close_times(datetime(2026, 9, 24, 16, 0))[1], "15:48")
 
+    def test_the_claude_stage_deadline_moves_with_a_half_days_close(self):   # 2026-12-19
+        with patch.object(config, "EXEC_MODE", "close"), patch.object(config, "LLM_STAGE_DEADLINE_CLOSE", "15:35"):
+            self.assertEqual(cycle.stage_deadline({"close_at": datetime(2026, 12, 23, 16, 0)}), "15:35")
+            self.assertEqual(cycle.stage_deadline({"close_at": datetime(2026, 12, 24, 13, 0)}), "12:35")   # half day
+            self.assertEqual(cycle.stage_deadline({"close_at": None}), "15:35")                          # a dry run
+        with patch.object(config, "EXEC_MODE", "open"):
+            self.assertEqual(cycle.stage_deadline({"close_at": None}), config.LLM_STAGE_DEADLINE)
+
     def test_the_catch_up_runs_until_half_an_hour_before_the_extended_session_ends(self):
         normal, half = datetime(2026, 9, 24, 16, 0), datetime(2026, 11, 27, 13, 0)
         with patch.object(config, "AFTER_HOURS_CATCHUP", True):

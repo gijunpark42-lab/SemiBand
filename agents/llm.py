@@ -28,6 +28,14 @@ STAGE_REFUSED = 0              # calls refused because of STAGE_DOWN since the c
 DOWN_AFTER = 12                # failures in a row, each within DOWN_FAST_S: two rounds of the six workers. A dead login or a spent
 DOWN_FAST_S = 30               # limit fails in ~4 s (11-09: 687 calls, 11-10: 576); a call that fails after minutes (a timeout,
 FAST_FAILS = 0                 # a bad answer) or any success starts the count again
+# 2026-12-19 (user: "클로드 호출 실패 감지하자"): a call that could not reach Anthropic at all (DNS / connection) counts as a
+# fast failure however long it took. On 12-18 the claude CLI retried ENOTFOUND for ~150 s per call, so 91 such failures in a
+# row never stopped the stage and 54 minutes were lost. A stage stopped for that reason tries one call again NET_RETRY_S
+# later (the network came back within the hour on 12-18); that one failing too stops it again at once.
+NET_ERRORS = ("can't reach the api server", "enotfound", "eai_again", "econnreset", "econnrefused", "etimedout",
+              "getaddrinfo", "connection error", "network error")
+NET_RETRY_S = 300
+NET_RETRY_AT = None            # epoch seconds; set while STAGE_DOWN was set by unreachable-network failures
 MODELS_SEEN = set()            # 2026-10-06: the serving configurations the server reported (system_fingerprint: model id/effort)
 API_ENABLED = False            # 2026-10-26: cycle.main / guardian.main set it from config.LLM_BACKEND; off for research scripts and tests
 API_OFF = None                 # why the API path stopped for this process (billing, budget, auth, bad request); None = still on
@@ -53,14 +61,21 @@ def _detail(exc):
 
 
 def _failed(elapsed, exc):
-    """Count a failed local-server call; DOWN_AFTER fast ones in a row stop the stage."""
-    global FAST_FAILS, STAGE_DOWN
+    """Count a failed local-server call; DOWN_AFTER fast (or unreachable-network) ones in a row stop the stage."""
+    global FAST_FAILS, STAGE_DOWN, NET_RETRY_AT
+    detail = _detail(exc)
+    network = any(k in detail.lower() for k in NET_ERRORS)
     with _LOCK:
-        FAST_FAILS = FAST_FAILS + 1 if elapsed < DOWN_FAST_S else 0
+        FAST_FAILS = FAST_FAILS + 1 if (elapsed < DOWN_FAST_S or network) else 0
         if FAST_FAILS < DOWN_AFTER or STAGE_DOWN is not None:
             return
-        STAGE_DOWN = f"{FAST_FAILS} calls in a row failed within {DOWN_FAST_S} s: {_detail(exc)}"
-    log.error("Claude stage down, no more calls this stage: %s", STAGE_DOWN)
+        if network:
+            STAGE_DOWN = f"{FAST_FAILS} calls in a row could not reach Claude (network): {detail}"
+            NET_RETRY_AT = time.time() + NET_RETRY_S
+        else:
+            STAGE_DOWN = f"{FAST_FAILS} calls in a row failed within {DOWN_FAST_S} s: {detail}"
+    log.error("Claude stage down, no more calls this stage%s: %s",
+              f" (one retry in {NET_RETRY_S // 60} min)" if network else "", STAGE_DOWN)
 
 
 def quota(max_age_min=30):
@@ -244,6 +259,16 @@ def _ask_api(system, user, schema, effort, timeout):
     return json.loads(text), f"{msg.model}/{effort}/api"
 
 
+def _net_retry():
+    """A stage stopped by network failures opens again after NET_RETRY_S, one failure away from stopping again."""
+    global STAGE_DOWN, NET_RETRY_AT, FAST_FAILS
+    with _LOCK:
+        if STAGE_DOWN is None or NET_RETRY_AT is None or time.time() < NET_RETRY_AT:
+            return
+        reason, STAGE_DOWN, NET_RETRY_AT, FAST_FAILS = STAGE_DOWN, None, None, DOWN_AFTER - 1
+    log.warning("Claude stage open again for a network retry (was: %s)", reason)
+
+
 def ask_json(system, user, schema=OPINION_SCHEMA, model=None, timeout=None, tools="", effort=None):
     """One chat completion with a JSON schema; returns the parsed object.
     tools: comma list of Claude Code built-ins to allow, e.g. "WebSearch" (server-side web search).
@@ -257,6 +282,7 @@ def ask_json(system, user, schema=OPINION_SCHEMA, model=None, timeout=None, tool
             SKIPPED += 1
             STAGE_SKIPPED += 1
         raise StageDeadline(f"Claude stage deadline {DEADLINE.astimezone().strftime('%H:%M')} passed: call skipped")
+    _net_retry()
     if STAGE_DOWN is not None:
         with _LOCK:
             STAGE_REFUSED += 1
